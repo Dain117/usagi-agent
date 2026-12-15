@@ -65,7 +65,8 @@ export function openSetupAtLaunch({ firstRun = false, env = {} } = {}) {
   return firstRun || env.CY_SHOW_SETUP === '1';
 }
 
-export const okFolder = (p) => typeof p === 'string' && /^\//.test(p.trim()) && !/[\0\n]/.test(p);
+// 맥·리눅스 절대 경로(/…) 또는 Windows 드라이브 절대 경로(D:\… · D:/…)
+export const okFolder = (p) => typeof p === 'string' && /^(\/|[A-Za-z]:[\\/])/.test(p.trim()) && !/[\0\n]/.test(p);
 
 // 데몬보다 앱이 먼저 config.json 을 만들 때(새 설치): 마법사를 마칠 때까지 데몬은 아무것도 읽지 않고 모델도 부르지 않는다
 export const NEW_DAEMON_CONFIG = Object.freeze({ onboarded: false });

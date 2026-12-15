@@ -55,6 +55,10 @@ test('끝 화면 요약: 된 것과 나중에 할 것', () => {
   assert.equal(okFolder('/Users/me/code'), true);
   assert.equal(okFolder('code'), false);
   assert.equal(okFolder(''), false);
+  assert.equal(okFolder('D:\\repo'), true);
+  assert.equal(okFolder('C:/x'), true);
+  assert.equal(okFolder('repo'), false);
+  assert.equal(okFolder('D:repo'), false);
 });
 
 test('cleanSetupPatch: 이름·레포 폴더만, 모양이 아니면 null', async () => {
