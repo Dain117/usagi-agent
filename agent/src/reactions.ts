@@ -251,6 +251,22 @@ export class Reactions {
     });
   }
 
+  // ---- 3c. 새 배정 업무(업무관리시스템, work-tasks.ts): 새 메일 말풍선과 같은 방식. 「새 업무 N개: WEB-12 제목…」 ----
+  // 처음 확인 때 이미 있던 업무는 WorkTasks 가 뺀다. 누르면 할 일 탭(윈도우 알림 없음)
+  newWorkTasks(items: { key: string; title: string; link?: string }[]): string | undefined {
+    if (!items.length) return undefined;
+    const id = `work-new:${items[0].key}`;
+    const cell = (s: string) => s.replace(/\s+/g, " ").replace(/\|/g, "/").trim();
+    const text = voice(t("say.work_new", { n: items.length, key: items[0].key, title: clip(items[0].title, 30) }), id, { mood: "excited" });
+    const shown = items.slice(0, 6);
+    const detail = shown.map((w) => `- ${w.key} · ${cell(clip(w.title, 40))}`).join("\n")
+      + (items.length > shown.length ? t("say.list_more", { n: items.length - shown.length }) : "");
+    return this.bus.bubble({
+      id, text, kind: "todo", ttlMs: 30e3, detail, open: { section: "todos", id: `work:${items[0].key}` },
+      ...(items.length === 1 && items[0].link ? { link: items[0].link } : {}),
+    });
+  }
+
   // ---- 4. 하루 진행률(KST): 오늘 본 할 일(열려 있던 것 + 오늘 생긴 것) 중 끝낸 비율 ----
   // 백로그(P4 — 기한 없고 안 중요)는 하루 진행률에서 뺀다
   todoProgress(openAll: TodoLike[], doneAll: TodoLike[]): "half" | "all" | null {

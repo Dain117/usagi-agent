@@ -12,6 +12,7 @@ import { autoMergeList } from "./auto-merge.ts";
 import { todayReminderOf, type TodayReminder } from "./daily-plan.ts";
 import { isNewStyle, onboardedOf, readSessionsOf } from "./onboarding.ts";
 import { calendarAlertOf, type CalendarAlertConfig } from "./calendar-alert.ts";
+import { workTasksOf, type WorkTasksConfig } from "./work-tasks.ts";
 import { workHoursOf } from "./work-hours.ts";
 import { weatherOf, type WeatherConfig } from "./weather.ts";
 import { stripBom } from "./fs-atomic.ts";
@@ -54,6 +55,8 @@ export type Config = {
   todayReminder?: TodayReminder;
   // 일정 알림(설정 창 「일정 알림」): 일정 몇 분 전에 알릴지. 없으면 10분 전 한 번, minutesBefore: [] 이면 끔(calendar-alert.ts)
   calendarAlert?: CalendarAlertConfig;
+  // 업무관리시스템 새 배정 업무 확인(work-tasks.ts): MCP 서버 이름·간격(분)·읽기 도구·켜기. enabled 가 없으면 서버가 등록돼 있을 때만 켠다
+  workTasks?: WorkTasksConfig;
   // 점심시간 알림(설정 창 「근무 시간」): 점심 시각부터 한 시간 안에 하루 한 번 점심 영상 + 인사. 없으면 켬, false 면 끔(work-hours.ts)
   lunchAlert?: boolean;
   // 근무 시간(설정 창 「근무 시간」, work-hours.ts): 출근·점심·퇴근 HH:MM(로컬), 요일(0 일~6 토), 출근 인사·퇴근 10분 전 인사 켜기. 없으면 기본값
@@ -323,6 +326,7 @@ export function loadConfig(env = process.env, file: FileConfig = readFileConfig(
     autoMerge: autoMergeList(f.autoMerge),
     todayReminder: todayReminderOf(f.todayReminder, notes),
     calendarAlert: calendarAlertOf(f.calendarAlert),
+    workTasks: workTasksOf(f.workTasks),
     weather: weatherOf(f.weather),
     ...workHoursOf(f), // lunchAlert·workStart·lunchTime·workEnd·workDays·startAlert·leaveAlert
     ...(typeof f.character === "string" && f.character ? { character: f.character } : {}),

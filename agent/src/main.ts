@@ -3,7 +3,8 @@ import { installFileLog, stallLag } from "./log.ts";
 import { loadConfig } from "./config.ts";
 import { DEFAULT_TODAY_REMINDER } from "./daily-plan.ts";
 import { localAsk, localLine } from "./local-mode.ts";
-import { LEAVE_BEFORE_MIN, WorkAlerts, minsToLeave, workHoursOf } from "./work-hours.ts";
+import { LEAVE_BEFORE_MIN, WorkAlerts, inWindow, isWorkDay, minsToLeave, workHoursOf } from "./work-hours.ts";
+import { WORK_TASKS_DEFAULTS, WorkTasks, workTasksOf } from "./work-tasks.ts";
 import { Weather, setWeatherPeek, weatherDue, weatherLine, weatherOf } from "./weather.ts";
 import { failText as weatherFailText, noPlaceText as weatherNoPlaceText, sourceNote as weatherSourceNote, weatherText } from "./weather-say.ts";
 import { Store } from "./store.ts";
@@ -490,6 +491,21 @@ if (staleCodexHomes.length) console.log(`[codex] 예전 임시 홈 ${staleCodexH
 // 일정 N분 전(설정 calendarAlert): 춤 + 말풍선(회의실·온라인 여부, 링크 버튼은 회의 링크, 없으면 캘린더 일정). 일정·분마다 한 번(DB에 남김)
 mailSync.onNewMail = (items) => reactions.newMail(items); // 새 메일 말풍선(광고·첫 동기화 때 있던 메일은 MailSync 가 뺀다)
 const stopMail = mailSync.schedule(); // 연결돼 있으면 바로 한 번, 그다음 15분마다
+// 업무관리시스템 새 배정 업무(work-tasks.ts, 모델 없이): 근무 시간(근무일·출근~퇴근)에만 시작 직후 한 번, 그다음 intervalMin 마다.
+// 새 업무 → 할 일 + 말풍선(윈도우 알림 없음). 서버가 ~/.claude.json 에 HTTP 로 없으면 조용히 꺼진다
+const workTasks = new WorkTasks(store, {
+  config: () => cfg.workTasks ?? workTasksOf(undefined),
+  onNew: (tasks) => reactions.newWorkTasks(tasks),
+  onTodos: () => bus.dashboardChanged(),
+});
+const workTasksTick = safe("work-tasks", async () => {
+  const wh = workHoursOf(cfg as unknown as Record<string, unknown>), now = new Date();
+  if (!isWorkDay(wh, now) || !inWindow("start", wh, now) || !workTasks.enabled) return;
+  const s = await workTasks.run();
+  if (s.phase !== "ok" && s.reason) console.warn(`[work-tasks] ${s.reason}`);
+});
+workTasksTick();
+setInterval(workTasksTick, (cfg.workTasks?.intervalMin ?? WORK_TASKS_DEFAULTS.intervalMin) * 60e3).unref();
 const stopCalendar = asRoutine(calendar.schedule.bind(calendar))((m, text, mins) => {
   // 영상 번호는 데몬이 고른다. 그 영상에 전용 한마디가 있으면 일정 말풍선 글 대신(같은 자리표시 {mins}·{title}·{time}·{where})
   const d = bus.activity.play(8000, "plan");
