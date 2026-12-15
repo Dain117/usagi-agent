@@ -1185,8 +1185,13 @@ function iconFromStill(still, style, size) {
   return nativeImage.createFromBuffer(encodePNG(size, size, composeIcon(size, style, ch, pos)));
 }
 
-// 기본 그림 아이콘(nativeImage). 그림 파일 없이 src/default-face.js 로 그린다
+// 기본 그림 아이콘(nativeImage). 그림 파일 없이 src/default-face.js 로 그린다.
+// 윈도우 배포본은 exe 와 같은 resources/Shisa.ico 를 먼저 쓴다(빌드 때 SHISA_ICON 으로 바꾼 그림이면 그 그림, windows/dist-win.mjs)
 function defaultIcon(style, size) {
+  if (!defaultIconImg && process.platform === 'win32' && app.isPackaged) {
+    const ico = nativeImage.createFromPath(path.join(process.resourcesPath, 'Shisa.ico'));
+    if (!ico.isEmpty()) defaultIconImg = ico;
+  }
   defaultIconImg ??= nativeImage.createFromBuffer(encodePNG(size, size, defaultIconRGBA(size, style)));
   return defaultIconImg;
 }
