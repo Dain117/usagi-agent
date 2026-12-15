@@ -18,7 +18,9 @@ import { makeIco } from './make-ico.mjs';
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DESKTOP = path.join(REPO, 'desktop');
-const APP_NAME = '시사'; // 바로 가기·작업 관리자·「앱」 목록에 보이는 이름(FileDescription·ProductName)
+// 바로 가기·작업 관리자·「앱」 목록에 보이는 이름(FileDescription·ProductName). SHISA_NAME=<이름> 이면 그 이름으로
+// (설치 폴더·Squirrel id 는 EXE_NAME 이라 이름을 바꿔도 같은 자리에 깔린다)
+const APP_NAME = (process.env.SHISA_NAME || '').trim() || '시사';
 const EXE_NAME = 'Shisa'; // 실행 파일·Squirrel id 는 영문(설치 폴더 %LOCALAPPDATA%\Shisa, 파일 이름이 한글이면 GitHub 릴리스가 못 받는다)
 const AUTHORS = 'cheo0y';
 const RELEASE_REPO = process.env.SHISA_RELEASE_REPO || 'cheo0y/shisa-agent';
@@ -134,7 +136,8 @@ const media = fs.readdirSync(ASSETS, { recursive: true }).map(String).filter((f)
 if (media.length) throw new Error(`레포 assets/ 에 그림·영상이 있어요(0.4.0 부터 배포하지 않아요):\n${media.join('\n')}`);
 
 // 3) 아이콘(.ico): 기본 그림(desktop/src/default-face.js)으로. SHISA_ICON=<내 그림.png>(또는 --icon=)이면 그 그림으로
-//    (exe·Setup.exe·작업 표시줄 고정·시작 메뉴·바로 가기 아이콘이 모두 이 ico. 그림은 레포에 넣지 않는다)
+//    (exe·Setup.exe·작업 표시줄 고정·시작 메뉴·바로 가기 아이콘이 모두 이 ico. 캐릭터 그림이 없으면 켜진 창의 작업 표시줄 단추·트레이도
+//     resources/Shisa.ico 로 이 그림. 그림은 레포에 넣지 않는다)
 const ICON_PNG = argOf('icon') || process.env.SHISA_ICON || undefined;
 step(ICON_PNG ? `아이콘 만들기 (SHISA_ICON: ${path.resolve(ICON_PNG)})` : '아이콘 만들기');
 const ICO = makeIco(path.join(STAGE, 'icon', `${EXE_NAME}.ico`), { icon: ICON_PNG });

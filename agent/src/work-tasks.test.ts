@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "./store.ts";
 import { TodoRules } from "./todo-rules.ts";
-import { McpHttpClient, WorkTasks, httpServerOf, parseTasks, rpcMessage, workTasksOf, type Fetch, type WorkTask } from "./work-tasks.ts";
+import { McpHttpClient, WorkTasks, httpServerOf, parseNotifications, parseTasks, rpcMessage, workTasksOf, type Fetch, type WorkNotification, type WorkTask } from "./work-tasks.ts";
 import { Reactions } from "./reactions.ts";
 import { setLanguage } from "./lang.ts";
 
@@ -15,7 +15,7 @@ const SERVER = { url: "https://manage.example.com/mcp", headers: { authorization
 const text = (s: string) => ({ content: [{ type: "text", text: s }] });
 
 // 가짜 MCP 서버: 응답은 번갈아 SSE·JSON. 부른 메서드·도구를 남긴다
-function fakeServer(opts: { tasks: () => unknown; tools?: string[]; status?: number }) {
+function fakeServer(opts: { tasks: () => unknown; notifs?: () => unknown; tools?: string[]; status?: number }) {
   const calls: { method: string; tool?: string; headers: Record<string, string> }[] = [];
   let k = 0;
   const f: Fetch = async (_url, init) => {
@@ -30,22 +30,25 @@ function fakeServer(opts: { tasks: () => unknown; tools?: string[]; status?: num
     if (!("id" in msg)) return res(202, "");
     const result = msg.method === "initialize" ? { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "x" } }
       : msg.method === "tools/list" ? { tools: (opts.tools ?? ["my_tasks", "start_task", "finish_task"]).map((name) => ({ name })) }
+      : msg.params?.name === "my_notifications" ? opts.notifs?.()
       : opts.tasks();
+    if (msg.params?.name === "my_notifications" && opts.notifs && result === undefined) return res(500, "boom");
     const out = JSON.stringify({ jsonrpc: "2.0", id: msg.id, result });
     return k++ % 2 ? res(200, `event: message\ndata: ${out}\n\n`, "text/event-stream", "sess-1") : res(200, out, "application/json", "sess-1");
   };
   return { f, calls };
 }
 
-function setup(o: { tasks: () => unknown; tools?: string[]; server?: typeof SERVER | undefined; status?: number; tool?: string; enabled?: boolean }) {
+function setup(o: { tasks: () => unknown; notifs?: () => unknown; tools?: string[]; server?: typeof SERVER | undefined; status?: number; tool?: string; enabled?: boolean; notifications?: boolean }) {
   const store = new Store(join(tmp(), "t.db"));
   const srv = fakeServer(o);
   const got: WorkTask[][] = [];
+  const notes: WorkNotification[][] = [];
   const w = new WorkTasks(store, {
-    config: () => workTasksOf({ ...(o.tool ? { tool: o.tool } : {}), ...(o.enabled !== undefined ? { enabled: o.enabled } : {}) }),
-    server: () => ("server" in o ? o.server : SERVER), fetch: srv.f, onNew: (xs) => got.push(xs),
+    config: () => workTasksOf({ ...(o.tool ? { tool: o.tool } : {}), ...(o.enabled !== undefined ? { enabled: o.enabled } : {}), ...(o.notifications !== undefined ? { notifications: o.notifications } : {}) }),
+    server: () => ("server" in o ? o.server : SERVER), fetch: srv.f, onNew: (xs) => got.push(xs), onNotifications: (xs) => notes.push(xs),
   });
-  return { store, w, got, calls: srv.calls };
+  return { store, w, got, notes, calls: srv.calls };
 }
 
 test("결과 파싱: JSON(목록·감싼 객체·structuredContent)과 줄 텍스트", () => {
@@ -156,6 +159,74 @@ test("서버 미등록(또는 HTTP 가 아님)이면 off · enabled:false 면 of
   assert.deepEqual(httpServerOf("x", () => ({ type: "http", url: "https://a/mcp", headers: { Authorization: "Bearer t", n: 1 } })), { url: "https://a/mcp", headers: { Authorization: "Bearer t" } });
   assert.deepEqual(workTasksOf(undefined), { server: "another-manage", intervalMin: 10, tool: "my_tasks" });
   assert.deepEqual(workTasksOf({ server: "x", intervalMin: "5", enabled: true }), { server: "x", intervalMin: 5, tool: "my_tasks", enabled: true });
+});
+
+test("알림 파싱: JSON(목록·감싼 객체·필드 이름들)과 줄 텍스트 · 읽은 알림 제외 · id 없으면 글+시각 해시", () => {
+  const a = parseNotifications(text(JSON.stringify([
+    { id: 31, message: "WEB-12 에 댓글", url: "https://m.example.com/n/31", createdAt: "2026-12-15T10:00:00Z", read: false },
+    { id: 30, message: "이미 읽음", isRead: true },
+  ])));
+  assert.deepEqual(a, [{ id: "31", text: "WEB-12 에 댓글", link: "https://m.example.com/n/31", at: "2026-12-15T10:00:00Z", read: false }]);
+  assert.deepEqual(parseNotifications(text(JSON.stringify({ notifications: [{ notificationId: "n-1", title: "배정됨" }], message: "ok" }))), [{ id: "n-1", text: "배정됨" }]);
+  assert.deepEqual(parseNotifications({ structuredContent: { items: [{ uuid: "u1", content: "공지", created_at: "2026-12-15", is_read: false }] }, content: [] }).map((n) => n.id), ["u1"]);
+  const h = parseNotifications(text(JSON.stringify({ data: [{ body: "id 없는 알림", createdAt: "2026-12-15" }, { body: "id 없는 알림", createdAt: "2026-12-15" }] })));
+  assert.equal(h.length, 1, "같은 글+시각은 하나");
+  assert.match(h[0].id, /^h:/);
+  const t = parseNotifications(text("알림 3개\n- [2026-12-15 10:00] WEB-12 에 댓글이 달렸어요 https://m.example.com/n/1\n- 일정이 바뀌었어요 (읽음)\n- 새 공지\n"));
+  assert.deepEqual(t.map((n) => n.text), ["[2026-12-15 10:00] WEB-12 에 댓글이 달렸어요", "새 공지"]);
+  assert.equal(t[0].link, "https://m.example.com/n/1");
+  assert.equal(t[0].at, "2026-12-15 10:00");
+  assert.deepEqual(parseNotifications(undefined), []);
+});
+
+test("알림: 처음엔 본 걸로만 → 다음 확인에 새 알림만 onNotifications(할 일은 안 만든다) · 읽은 알림 제외", async () => {
+  let notifs: unknown[] = [{ id: 1, message: "기존 알림" }];
+  const s = setup({ tasks: () => text("[]"), notifs: () => text(JSON.stringify(notifs)), tools: ["my_tasks", "my_notifications", "start_task"] });
+  const first = await s.w.run();
+  assert.equal(first.phase, "ok");
+  assert.equal(first.notifCount, 1);
+  assert.equal(first.notifNew, 0);
+  assert.equal(s.notes.length, 0);
+  assert.deepEqual(s.calls.filter((c) => c.method === "tools/call").map((c) => c.tool), ["my_tasks", "my_notifications"]);
+  notifs = [...notifs, { id: 2, message: "새 댓글", url: "https://m.example.com/n/2" }, { id: 3, message: "읽은 것", read: true }];
+  const r = await s.w.run();
+  assert.equal(r.notifNew, 1);
+  assert.deepEqual(s.notes.map((xs) => xs.map((n) => n.id)), [["2"]]);
+  assert.equal(s.store.openTodos().length, 0);
+  await s.w.run();
+  assert.equal(s.notes.length, 1, "같은 알림은 다시 안 뜬다");
+});
+
+test("알림: my_notifications 가 없거나 실패하거나 꺼 두어도 업무 확인은 ok", async () => {
+  const none = setup({ tasks: () => text("[]"), notifs: () => text("[]") });
+  const a = await none.w.run();
+  assert.equal(a.phase, "ok");
+  assert.equal(a.notifCount, undefined);
+  assert.deepEqual(none.calls.filter((c) => c.method === "tools/call").map((c) => c.tool), ["my_tasks"]);
+  const fail = setup({ tasks: () => text(JSON.stringify([{ key: "WEB-1", title: "a" }])), notifs: () => undefined, tools: ["my_tasks", "my_notifications"] });
+  const b = await fail.w.run();
+  assert.equal(b.phase, "ok");
+  assert.equal(b.count, 1);
+  assert.equal(b.notifReason, "HTTP 500");
+  const off = setup({ tasks: () => text("[]"), notifs: () => text("[]"), tools: ["my_tasks", "my_notifications"], notifications: false });
+  assert.equal((await off.w.run()).phase, "ok");
+  assert.deepEqual(off.calls.filter((c) => c.method === "tools/call").map((c) => c.tool), ["my_tasks"]);
+  assert.deepEqual(workTasksOf({ notifications: false }).notifications, false);
+});
+
+test("새 알림 말풍선: 1개면 글 앞부분 + 링크, 여러 개면 개수 + 첫 글", () => {
+  setLanguage("ko");
+  const bubbles: any[] = [];
+  const r = new Reactions({ bubble: (b: any) => { bubbles.push(b); return b.id ?? "x"; }, clear: () => {} }, { logPath: join(tmp(), "reactions.json"), random: () => 0 });
+  assert.equal(r.newWorkNotifications([]), undefined);
+  r.newWorkNotifications([{ id: "1", text: "WEB-12 에 댓글이 달렸어요", link: "https://m.example.com/n/1" }]);
+  assert.match(bubbles.at(-1).text, /새 알림: WEB-12 에 댓글이 달렸어요/);
+  assert.equal(bubbles.at(-1).link, "https://m.example.com/n/1");
+  assert.equal(bubbles.at(-1).ttlMs, 30e3);
+  r.newWorkNotifications([{ id: "1", text: "A" }, { id: "2", text: "B" }]);
+  assert.match(bubbles.at(-1).text, /새 알림 2개: A/);
+  assert.equal(bubbles.at(-1).detail, "- A\n- B");
+  assert.equal(bubbles.at(-1).link, undefined);
 });
 
 test("새 업무 말풍선: 「새 업무 N개: WEB-12 제목」 + 목록, 1개면 링크 · 표시 시간은 새 메일과 같다", () => {

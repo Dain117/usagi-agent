@@ -1022,11 +1022,17 @@ function rebuildTrayMenu() {
 }
 
 // 맥: 검정 템플릿(메뉴 막대 색을 따른다). 윈도우: 작업 표시줄 알림 영역엔 템플릿이 없어 캐릭터 그림을 16·32px 로
-// (설정 「앱 아이콘도 캐릭터로」가 켜져 있고 고른 캐릭터에 그림이 있으면 그 그림, 아니면 기본 그림 assets/character.png)
+// (설정 「앱 아이콘도 캐릭터로」가 켜져 있고 고른 캐릭터에 그림이 있으면 그 그림, 아니면 배포본은 exe 와 같은 resources/Shisa.ico,
+//  그게 없으면(개발 실행) 기본 그림 assets/character.png)
 function trayImage() {
   if (process.platform === 'win32') {
     const pick = iconCharacter(charId, state.appIcon !== false);
-    const src = (pick && characterStill(pick)?.img) || nativeImage.createFromPath(path.join(__dirname, 'assets', 'character.png'));
+    let src = pick && characterStill(pick)?.img;
+    if (!src && app.isPackaged) {
+      const ico = nativeImage.createFromPath(path.join(process.resourcesPath, 'Shisa.ico'));
+      if (!ico.isEmpty()) src = ico;
+    }
+    src ||= nativeImage.createFromPath(path.join(__dirname, 'assets', 'character.png'));
     if (!src.isEmpty()) {
       const img = nativeImage.createEmpty();
       for (const s of [1, 2]) img.addRepresentation({ scaleFactor: s, width: 16 * s, height: 16 * s, buffer: src.resize({ width: 16 * s, height: 16 * s, quality: 'best' }).toPNG() });
@@ -1153,6 +1159,7 @@ const loadCharacters = rerunLatest(async () => {
 // ---- 앱 아이콘을 고른 캐릭터로(설정 「앱 아이콘도 캐릭터로」, 기본 켜짐 · src/app-icon.js) ----
 // 그림 고르는 순서는 오버레이와 같다: 이 캐릭터에 사용자가 넣은 그림 > 0.3.x 가 남긴 예전 그림(local) > 기본 그림.
 // 그림이 없거나 못 읽으면, 또 설정을 끄면 기본 그림 아이콘(앱 번들 icns·ico 와 같은 그림, defaultIconRGBA).
+// 윈도우 배포본의 기본 그림은 exe 와 같은 resources/Shisa.ico(SHISA_ICON 으로 빌드했으면 그 그림) — 켜진 창의 작업 표시줄 단추·트레이도 이 그림.
 // 맥: Dock 아이콘(app.dock.setIcon). Cmd+Tab·스테이지 매니저도 이 그림을 따른다.
 // 윈도우: 창마다 작업 표시줄 단추 아이콘(win.setIcon) + 알림 영역(트레이) 그림. 작업 표시줄에 고정한 아이콘·시작 메뉴·바로 가기는 exe(Shisa.ico) 그대로.
 // 이름은 못 바꾼다: Dock 툴팁·메뉴 막대 굵은 이름·Cmd+Tab·스테이지 매니저 이름은 앱 번들 Info.plist(CFBundleName 「시사」)를 macOS 가 읽는다.

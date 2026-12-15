@@ -3,13 +3,15 @@
 //  - 읽기 도구(my_tasks·my_notifications·get_task)만 부른다. 쓰기 도구(start_task·finish_task …)는 이름이 와도 거부
 //  - 처음엔 지금 있는 업무를 「본 것」으로만 남긴다(기존 업무 폭탄 방지). 그 뒤 새 번호가 나오면 새 배정 → 할 일 + 말풍선
 //  - 본 번호는 DB(work_tasks_state 의 seen)에. 접속 정보(headers 토큰)는 로그·상태·화면에 남기지 않는다
-// 설정: config.json "workTasks": { server, intervalMin, tool, enabled }. enabled 가 없으면 서버가 등록돼 있을 때만 켠다
+//  - 서버에 my_notifications 가 있으면 같은 세션에서 새 알림도 읽어 말풍선으로(할 일은 안 만든다. 본 알림은 seenNotif, 읽은 알림은 뺀다)
+// 설정: config.json "workTasks": { server, intervalMin, tool, enabled, notifications }. enabled 가 없으면 서버가 등록돼 있을 때만 켠다
+import { createHash } from "node:crypto";
 import type { Store } from "./store.ts";
 import { userMcpServer } from "./mcp.ts";
 import { TodoRules, evaluateRules } from "./todo-rules.ts";
 
-export type WorkTasksConfig = { server: string; intervalMin: number; tool: string; enabled?: boolean };
-export const WORK_TASKS_DEFAULTS: Readonly<WorkTasksConfig> = Object.freeze({ server: "another-manage", intervalMin: 10, tool: "my_tasks" });
+export type WorkTasksConfig = { server: string; intervalMin: number; tool: string; enabled?: boolean; notifications?: boolean };
+export const WORK_TASKS_DEFAULTS: Readonly<WorkTasksConfig & { notifyTool: string }> = Object.freeze({ server: "another-manage", intervalMin: 10, tool: "my_tasks", notifyTool: "my_notifications" });
 export const READ_TOOLS: ReadonlySet<string> = new Set(["my_tasks", "my_notifications", "get_task"]);
 export const TIMEOUT_MS = 20e3;
 const SEEN_MAX = 2000;
@@ -23,6 +25,7 @@ export function workTasksOf(v: unknown): WorkTasksConfig {
     intervalMin: Number.isFinite(n) && n >= 1 ? Math.round(n) : WORK_TASKS_DEFAULTS.intervalMin,
     tool: str(o.tool, WORK_TASKS_DEFAULTS.tool),
     ...(typeof o.enabled === "boolean" ? { enabled: o.enabled } : {}),
+    ...(typeof o.notifications === "boolean" ? { notifications: o.notifications } : {}),
   };
 }
 
@@ -99,6 +102,69 @@ export function parseTasks(result: unknown): WorkTask[] {
   return found.filter((t) => (seen.has(t.key) ? false : (seen.add(t.key), true)));
 }
 
+// ---- 알림 파싱(순수 함수) ----
+export type WorkNotification = { id: string; text: string; link?: string; at?: string; read?: boolean };
+const hashKey = (s: string) => `h:${createHash("sha1").update(s).digest("hex").slice(0, 16)}`;
+const NOTIF_LISTS = ["notifications", "items", "data", "results", "list"];
+const truthy = (v: unknown) => v === true || v === 1 || v === "true" || v === "Y" || v === "y";
+
+function notifOfObject(o: Record<string, unknown>): WorkNotification | undefined {
+  const text = pick(o, ["message", "title", "content", "body", "text"])?.replace(/\s+/g, " ");
+  if (!text) return undefined;
+  const at = pick(o, ["createdAt", "created_at", "date", "time"]);
+  const id = pick(o, ["id", "notificationId", "notification_id", "uuid"]) ?? hashKey(`${text}|${at ?? ""}`);
+  const link = pick(o, ["url", "link", "web_url", "webUrl"]);
+  const rv = o.read ?? o.isRead ?? o.is_read;
+  return { id, text, ...(link && /^https?:\/\//i.test(link) ? { link } : {}), ...(at ? { at } : {}), ...(rv !== undefined ? { read: truthy(rv) } : {}) };
+}
+
+function notifsOfJson(v: unknown, depth = 0): WorkNotification[] {
+  if (depth > 3 || !v || typeof v !== "object") return [];
+  if (Array.isArray(v)) return v.flatMap((x) => (x && typeof x === "object" && !Array.isArray(x) ? (notifOfObject(x as Record<string, unknown>) ? [notifOfObject(x as Record<string, unknown>)!] : notifsOfJson(x, depth + 1)) : []));
+  const o = v as Record<string, unknown>;
+  const lists = NOTIF_LISTS.filter((k) => o[k] && typeof o[k] === "object"); // { notifications: [...], message: "ok" } 같은 감싼 객체
+  if (lists.length) return lists.flatMap((k) => notifsOfJson(o[k], depth + 1));
+  const one = notifOfObject(o);
+  if (one) return [one];
+  return Object.values(o).flatMap((x) => (x && typeof x === "object" ? notifsOfJson(x, depth + 1) : []));
+}
+
+// 줄 텍스트: 「- [2026-12-15 10:00] WEB-12 에 댓글이 달렸어요 https://…」 같은 꼴. 목록 줄(-·*·•·1.)이 있으면 그것만, 없으면 빈 줄 빼고 전부
+const LIST_RE = /^\s*(?:[-*•·]|\d+[.)])\s+/;
+const AT_RE = /\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?/;
+const READ_RE = /[(（[]\s*(?:읽음|read)\s*[)）\]]/i;
+function notifsOfText(text: string): WorkNotification[] {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  const items = lines.some((l) => LIST_RE.test(l)) ? lines.filter((l) => LIST_RE.test(l)) : lines;
+  const out: WorkNotification[] = [];
+  for (const line of items) {
+    const link = URL_RE.exec(line)?.[0];
+    const at = AT_RE.exec(line)?.[0];
+    const read = READ_RE.test(line);
+    const body = line.replace(LIST_RE, "").replace(URL_RE, "").replace(READ_RE, "").replace(/[\s|·\-–—:：]+$/, "").replace(/\s+/g, " ").trim();
+    if (!body) continue;
+    out.push({ id: hashKey(`${body}|${at ?? ""}`), text: body, ...(link ? { link } : {}), ...(at ? { at } : {}), ...(read ? { read } : {}) });
+  }
+  return out;
+}
+
+// tools/call 결과 → 아직 안 읽은 알림 목록(id 겹치면 앞의 것). 읽은(read true) 건 뺀다
+export function parseNotifications(result: unknown): WorkNotification[] {
+  const r = (result && typeof result === "object" ? result : {}) as { content?: unknown; structuredContent?: unknown };
+  const found: WorkNotification[] = [];
+  if (r.structuredContent) found.push(...notifsOfJson(r.structuredContent));
+  if (!found.length && Array.isArray(r.content)) {
+    for (const c of r.content as { type?: string; text?: unknown }[]) {
+      if (c?.type !== "text" || typeof c.text !== "string") continue;
+      let json: unknown;
+      try { json = JSON.parse(c.text); } catch { json = undefined; }
+      found.push(...(json !== undefined && typeof json === "object" ? notifsOfJson(json) : notifsOfText(c.text)));
+    }
+  }
+  const seen = new Set<string>();
+  return found.filter((n) => !n.read && (seen.has(n.id) ? false : (seen.add(n.id), true)));
+}
+
 // 응답 본문(application/json 또는 text/event-stream) → 그 id 의 JSON-RPC 메시지
 export function rpcMessage(contentType: string, body: string, id: number): any {
   const msgs: any[] = [];
@@ -172,7 +238,7 @@ export class McpHttpClient {
 }
 
 // ---- 확인 ----
-export type WorkTasksState = { phase: "off" | "ok" | "failed"; at?: string; count?: number; added?: number; reason?: string };
+export type WorkTasksState = { phase: "off" | "ok" | "failed"; at?: string; count?: number; added?: number; reason?: string; notifCount?: number; notifNew?: number; notifReason?: string };
 export type WorkTasksDeps = {
   config: () => WorkTasksConfig;
   server?: (name: string) => McpServer | undefined;
@@ -180,6 +246,7 @@ export type WorkTasksDeps = {
   now?: () => Date;
   onNew?: (tasks: WorkTask[]) => void; // 새 배정 업무(말풍선)
   onTodos?: (n: number) => void; // 할 일을 새로 넣었다(패널 갱신)
+  onNotifications?: (n: WorkNotification[]) => void; // 새 알림(말풍선, 할 일은 안 만든다)
 };
 const SCHEMA = "CREATE TABLE IF NOT EXISTS work_tasks_state (k TEXT PRIMARY KEY, v TEXT NOT NULL)";
 // 접속 정보가 섞이지 않게: 주소·토큰처럼 보이는 건 가린다
@@ -229,16 +296,21 @@ export class WorkTasks {
     const { cfg, server } = tg;
     if (!READ_TOOLS.has(cfg.tool)) return this.set({ phase: "off", reason: `읽기 도구가 아니라 부르지 않아요: ${cfg.tool}` });
     const client = new McpHttpClient(server, this.deps.fetch ?? (fetch as unknown as Fetch), AbortSignal.timeout(TIMEOUT_MS));
+    const reasonOf = (e: any) => cleanReason(e?.name === "TimeoutError" || e?.name === "AbortError" ? "시간 초과(20초)" : String(e?.message ?? e));
     let tasks: WorkTask[];
+    let notifs: WorkNotification[] | undefined, notifReason: string | undefined;
     try {
       await client.connect();
       const names = await client.toolNames();
       if (!names.includes(cfg.tool)) { await client.close(); return this.set({ phase: "off", reason: `서버에 ${cfg.tool} 도구가 없어요` }); }
       tasks = parseTasks(await client.callTool(cfg.tool));
+      // 알림은 덤: 실패해도 업무 확인 결과는 그대로
+      if (cfg.notifications !== false && names.includes(WORK_TASKS_DEFAULTS.notifyTool)) {
+        try { notifs = parseNotifications(await client.callTool(WORK_TASKS_DEFAULTS.notifyTool)); } catch (e: any) { notifReason = reasonOf(e); }
+      }
       await client.close();
     } catch (e: any) {
-      const reason = cleanReason(e?.name === "TimeoutError" || e?.name === "AbortError" ? "시간 초과(20초)" : String(e?.message ?? e));
-      return this.set({ phase: "failed", reason });
+      return this.set({ phase: "failed", reason: reasonOf(e) });
     }
     const prev = this.read<{ server: string; keys: string[] }>("seen");
     const known = prev && prev.server === cfg.server && Array.isArray(prev.keys) ? new Set(prev.keys) : null;
@@ -247,7 +319,21 @@ export class WorkTasks {
     const added = this.addTodos(fresh);
     if (added) try { this.deps.onTodos?.(added); } catch { /* 갱신만 못 한다 */ }
     if (fresh.length) try { this.deps.onNew?.(fresh); } catch { /* 말풍선만 못 띄운다 */ }
-    return this.set({ phase: "ok", count: tasks.length, added });
+    const notifNew = notifs ? this.newNotifs(cfg.server, notifs) : undefined;
+    return this.set({
+      phase: "ok", count: tasks.length, added,
+      ...(notifs ? { notifCount: notifs.length, notifNew } : {}), ...(notifReason ? { notifReason } : {}),
+    });
+  }
+
+  // 본 알림(seenNotif)과 견줘 새 알림만 말풍선. 처음(또는 서버가 바뀜)이면 본 걸로만
+  private newNotifs(server: string, list: WorkNotification[]): number {
+    const prev = this.read<{ server: string; keys: string[] }>("seenNotif");
+    const known = prev && prev.server === server && Array.isArray(prev.keys) ? new Set(prev.keys) : null;
+    const fresh = known ? list.filter((n) => !known.has(n.id)) : [];
+    this.write("seenNotif", { server, keys: [...new Set([...list.map((n) => n.id), ...(known ?? [])])].slice(0, SEEN_MAX) });
+    if (fresh.length) try { this.deps.onNotifications?.(fresh); } catch { /* 말풍선만 못 띄운다 */ }
+    return fresh.length;
   }
 
   // 새 업무 → 할 일(브리핑 자동 할 일과 같은 길: 할 일 규칙 → upsertTodo). 같은 source_ref 가 있으면 건너뛴다
