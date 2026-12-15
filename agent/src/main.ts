@@ -488,6 +488,7 @@ const staleCodexHomes = cleanupStaleCodexHomes();
 if (staleCodexHomes.length) console.log(`[codex] 예전 임시 홈 ${staleCodexHomes.length}개 정리`);
 // 캘린더는 버스가 뜨자마자 가져온다(작업 기록 읽기 등 긴 시작 일이 끝날 때까지 「연결됨」인데 일정이 빈 채로 두지 않는다)
 // 일정 N분 전(설정 calendarAlert): 춤 + 말풍선(회의실·온라인 여부, 링크 버튼은 회의 링크, 없으면 캘린더 일정). 일정·분마다 한 번(DB에 남김)
+mailSync.onNewMail = (items) => reactions.newMail(items); // 새 메일 말풍선(광고·첫 동기화 때 있던 메일은 MailSync 가 뺀다)
 const stopMail = mailSync.schedule(); // 연결돼 있으면 바로 한 번, 그다음 15분마다
 const stopCalendar = asRoutine(calendar.schedule.bind(calendar))((m, text, mins) => {
   // 영상 번호는 데몬이 고른다. 그 영상에 전용 한마디가 있으면 일정 말풍선 글 대신(같은 자리표시 {mins}·{title}·{time}·{where})

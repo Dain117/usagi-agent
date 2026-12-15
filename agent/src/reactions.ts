@@ -15,7 +15,10 @@ import { mergeDetail, mergeQuestion, type MergeInfo } from "./merge-request.ts";
 import { t } from "./i18n.ts";
 
 export type ReactionBus = { bubble(b: Bubble): string; clear(id: string): void };
-export type TodoLike = { id: string; title: string; source?: string; priority?: number; status?: string; created?: string; updated?: string; description?: string };
+export type MailLike = { uid: number; from: string; subject: string; messageId?: string; link?: string };
+// 「홍길동 <a@b.c>」 → 홍길동(이름이 없으면 주소)
+export const senderName = (from: string) => from.replace(/<[^>]*>/g, "").replace(/^["'\s]+|["'\s]+$/g, "").trim() || from.replace(/[<>]/g, "").trim();
+export type TodoLike ={ id: string; title: string; source?: string; priority?: number; status?: string; created?: string; updated?: string; description?: string };
 
 export type MergeState = "asking" | "merging" | "merged" | "declined";
 export type MergeRec = {
@@ -227,6 +230,24 @@ export class Reactions {
     return this.bus.bubble({
       id, text, kind: "todo", image: "to_do_new", ttlMs: 30e3,
       detail: todoListMd(items, via), open: { section: "todos", id: items[0].id },
+    });
+  }
+
+  // ---- 3b. 새 메일: 새 할 일 말풍선과 같은 방식(표시 시간도 같다). 1통이면 「보낸 사람 · 제목」, 여러 통이면 「새 메일 N통」 ----
+  // 광고·뉴스레터·자동 발송(bulk)과 처음 동기화 때 이미 있던 메일은 MailSync 가 거른다. 누르면 패널이 열린다(윈도우 알림 없음)
+  newMail(items: MailLike[]): string | undefined {
+    if (!items.length) return undefined;
+    const id = `mail-new:${items[0].messageId ?? items[0].uid}`;
+    const cell = (s: string) => s.replace(/\s+/g, " ").replace(/\|/g, "/").trim();
+    const text = items.length === 1
+      ? voice(t("say.mail_new_one", { from: clip(senderName(items[0].from), 20), subject: clip(items[0].subject || t("say.mail_no_subject"), 30) }), id, { mood: "excited" })
+      : voice(t("say.mail_new_many", { n: items.length }), id, { mood: "excited" });
+    const shown = items.slice(0, 6);
+    const detail = shown.map((m) => `- ${cell(clip(senderName(m.from), 24))} · ${cell(clip(m.subject || t("say.mail_no_subject"), 40))}`).join("\n")
+      + (items.length > shown.length ? t("say.list_more", { n: items.length - shown.length }) : "");
+    return this.bus.bubble({
+      id, text, kind: "info", ttlMs: 30e3, detail, open: { section: "overview" },
+      ...(items.length === 1 && items[0].link ? { link: items[0].link } : {}),
     });
   }
 

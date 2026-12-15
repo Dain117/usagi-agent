@@ -213,6 +213,8 @@ export let PAUSED_NOTE = t("status.mail_paused");
 onLanguage(() => { PAUSED_NOTE = t("status.mail_paused"); }); // 살아 있는 바인딩
 // 네트워크·시간 초과 같은 실패: 정기 가져오기 간격을 15분 → 30분 → 1시간 → 2시간 → 4시간으로 늘린다(성공하면 처음으로)
 const BACKOFF_STEPS = 4;
+const SEEN_MAX = 2000;
+const mailSeenId = (m: Pick<MailItem, "uid" | "messageId">) => m.messageId ?? `uid:${m.uid}`;
 const fullKey = (t: Pick<MailTarget, "host" | "port" | "user" | "login" | "password">) => `${mailKey(t)}\u0000${t.login ?? ""}\u0000${t.password ?? ""}`; // 메모리에서만 쓴다(저장하지 않는다)
 
 export class MailSync {
@@ -224,6 +226,9 @@ export class MailSync {
   private store: Store;
   private deps: MailSyncDeps;
   onChange?: () => void;
+  // 새로 온 메일(광고·뉴스레터·자동 발송 빼고). 그 계정을 처음 가져올 때(처음 연결·주소 바뀜)는 이미 있던 메일이라 부르지 않는다
+  onNewMail?: (items: MailItem[]) => void;
+  private incoming: MailItem[] = [];
   constructor(store: Store, conn: Conn | undefined, deps: MailSyncDeps = {}) {
     this.store = store;
     this.conn = conn;
@@ -275,7 +280,8 @@ export class MailSync {
   // 지금 계정이 아닌 메일(빠진 계정·예전 한 계정 모양의 items)은 지운다. 메모리의 재시도 기록도
   private prune(c: MailImapConn): void {
     const ids = new Set(c.accounts.map((a) => `items:${a.id}`));
-    dropKeys(this.store, (k) => k === "state" || k === "pick" || ids.has(k));
+    const seen = new Set(c.accounts.map((a) => `seen:${a.id}`));
+    dropKeys(this.store, (k) => k === "state" || k === "pick" || ids.has(k) || seen.has(k));
     const live = new Set(c.accounts.map((a) => a.id));
     for (const m of [this.refused, this.backoff] as Map<string, unknown>[]) for (const id of [...m.keys()]) if (!live.has(id)) m.delete(id);
   }
@@ -302,7 +308,7 @@ export class MailSync {
   }
 
   // 계정 하나의 결과를 남긴다(다른 계정 결과는 그대로)
-  private record(c: MailImapConn, a: MailImapAccount, r: MailFetchResult, paused = false): MailState {
+  private record(c: MailImapConn, a: MailImapAccount, r: MailFetchResult, paused = false, notify = false): MailState {
     const at = this.now().toISOString();
     const list = this.accountStates(c);
     const i = list.findIndex((x) => x.id === a.id);
@@ -316,10 +322,21 @@ export class MailSync {
       ? { ...base, phase: "ok", at, lastOkAt: at, count: r.items.length, filtered: r.filtered }
       : { ...base, phase: "failed", at, ...keep, reason: paused ? `${r.reason.replace(/\s*$/, "")} ${PAUSED_NOTE}` : r.reason, code: r.code, ...(paused ? { paused: true } : {}) };
     writeAccountItems(this.store, a.id, r.ok ? r.items.map((m) => ({ ...m, account: a.user })) : kept);
+    if (r.ok) this.markSeen(a, r.items, notify);
     const s = mailAggregate(list, c.sinceHours);
     writeMailState(this.store, s);
     this.onChange?.();
     return s;
+  }
+
+  // 이미 본 메일 id 를 기억한다(재시작해도 — DB 의 seen:계정). 기억이 없거나 주소가 바뀌었으면 처음이라 지금 메일은 다 본 걸로만 남긴다
+  private markSeen(a: MailImapAccount, items: MailItem[], notify: boolean): void {
+    const k = `seen:${a.id}`, key = mailKey(a);
+    const prev = readKey<{ key: string; ids: string[] }>(this.store, k);
+    const known = prev && prev.key === key && Array.isArray(prev.ids) ? new Set(prev.ids) : null;
+    const ids = items.map(mailSeenId);
+    if (known && notify) this.incoming.push(...items.filter((m) => !m.bulk && !known.has(mailSeenId(m))).map((m) => ({ ...m, account: a.user })));
+    writeKey(this.store, k, { key, ids: [...new Set([...ids, ...(known ?? [])])].slice(0, SEEN_MAX) });
   }
 
   private fresh(items: MailItem[], sinceHours: number): MailItem[] {
@@ -362,7 +379,7 @@ export class MailSync {
         const fails = b && b.key === key ? b.fails + 1 : 1;
         this.backoff.set(t.id, { key, fails, next: this.now().getTime() + this.intervalMs * 2 ** Math.min(fails - 1, BACKOFF_STEPS) - 1000 });
       }
-      this.record(c, a, r, paused);
+      this.record(c, a, r, paused, true);
     })().finally(() => { if (this.running.get(t.id)?.p === p) this.running.delete(t.id); });
     this.running.set(t.id, { key, p });
     return p;
@@ -383,7 +400,11 @@ export class MailSync {
       const b = this.backoff.get(t.id);
       return !(opts.timer && b && b.key === key && now < b.next);
     }).map((t) => this.syncOne(t));
-    return Promise.all(jobs).then(() => this.state());
+    return Promise.all(jobs).then(() => {
+      const fresh = this.incoming.splice(0).sort((x, y) => y.date.localeCompare(x.date));
+      if (fresh.length) try { this.onNewMail?.(fresh); } catch { /* 말풍선만 못 띄운다 */ }
+      return this.state();
+    });
   }
 
   // 정기 가져오기(기본 15분). 멈추는 함수를 돌려준다
