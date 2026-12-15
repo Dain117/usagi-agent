@@ -2,10 +2,12 @@
 // 16·24·32·48·64·128·256px 를 한 .ico 에 담는다. sips·iconutil 같은 맥 도구 없이 Node 만 쓴다(줄이기도 직접).
 // 256px 은 PNG 그대로, 나머지는 옛 프로그램도 읽는 32bit BMP 로 넣는다.
 // 사용: node windows/make-ico.mjs <나올 파일.ico>   (dist-win.mjs 가 부른다)
+//       node windows/make-ico.mjs <나올 파일.ico> --icon=<그림.png>   (또는 SHISA_ICON=<그림.png>) — 기본 그림 대신 내 PNG 로.
+//       그림은 배경 없이 꽉 차게(정사각형이 아니면 가운데에 두고 투명 여백). 그림 파일은 레포에 넣지 않는다(저작권)
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { encodePNG } from '../desktop/src/png.js';
+import { encodePNG, decodePNG } from '../desktop/src/png.js';
 import { ICON_STYLE, defaultIconRGBA } from '../desktop/src/app-icon.js';
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -72,6 +74,37 @@ function renderMaster() {
   return { w: S, h: S, rgba: defaultIconRGBA(S, ICON_STYLE.win) };
 }
 
+// 사용자 PNG(SHISA_ICON) → 정사각형 마스터. 정사각형이 아니면 가운데에 두고 나머지는 투명
+export function loadIconPNG(file) {
+  if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new Error(`아이콘 그림(SHISA_ICON) 파일이 없어요: ${file}`);
+  const buf = fs.readFileSync(file);
+  if (buf.length < 8 || buf.readUInt32BE(0) !== 0x89504e47 || buf.readUInt32BE(4) !== 0x0d0a1a0a) throw new Error(`아이콘 그림(SHISA_ICON)이 PNG 가 아니에요: ${file}`);
+  let img;
+  try { img = decodePNG(buf); } catch (err) {
+    throw new Error(`아이콘 그림(SHISA_ICON) PNG 를 못 읽었어요(8bit RGB·RGBA, 인터레이스 없는 PNG 만 돼요): ${file}
+  ${err.message}`);
+  }
+  const n = Math.max(img.w, img.h);
+  if (img.w === n && img.h === n) return img;
+  const rgba = Buffer.alloc(n * n * 4);
+  const ox = Math.floor((n - img.w) / 2), oy = Math.floor((n - img.h) / 2);
+  for (let y = 0; y < img.h; y++) img.rgba.copy(rgba, ((oy + y) * n + ox) * 4, y * img.w * 4, (y + 1) * img.w * 4);
+  return { w: n, h: n, rgba };
+}
+
+// 그림이 아이콘 크기보다 작을 때만: 가장 가까운 픽셀로 키운다(작은 그림은 경계가 또렷한 편이 낫다)
+function enlarge(img, n) {
+  const rgba = Buffer.alloc(n * n * 4);
+  for (let y = 0; y < n; y++) {
+    const sy = Math.floor((y * img.h) / n);
+    for (let x = 0; x < n; x++) {
+      const j = (sy * img.w + Math.floor((x * img.w) / n)) * 4;
+      img.rgba.copy(rgba, (y * n + x) * 4, j, j + 4);
+    }
+  }
+  return { w: n, h: n, rgba };
+}
+
 // ICO 안의 BMP: BITMAPINFOHEADER + 아래에서 위로 BGRA 줄 + AND 마스크(전부 0, 투명도는 알파로)
 function encodeDIB({ w, h, rgba }) {
   const maskRow = Math.ceil(w / 32) * 4;
@@ -115,16 +148,19 @@ export function encodeICO(images) {
   return Buffer.concat([head, ...bodies]);
 }
 
-export function makeIco(outFile) {
-  const master = renderMaster();
-  const ico = encodeICO(SIZES.map((n) => shrink(master, n, n)));
+// icon: 사용자 PNG 경로(SHISA_ICON). 없으면 기본 그림
+export function makeIco(outFile, { icon } = {}) {
+  const master = icon ? loadIconPNG(path.resolve(icon)) : renderMaster();
+  const ico = encodeICO(SIZES.map((n) => (n <= master.w ? shrink(master, n, n) : enlarge(master, n))));
   fs.mkdirSync(path.dirname(outFile), { recursive: true });
   fs.writeFileSync(outFile, ico);
   return outFile;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const out = path.resolve(process.argv[2] ?? path.join(REPO, 'desktop', 'dist', 'win', 'Shisa.ico'));
-  makeIco(out);
+  const argv = process.argv.slice(2);
+  const icon = argv.find((a) => a.startsWith('--icon='))?.slice('--icon='.length) || process.env.SHISA_ICON || undefined;
+  const out = path.resolve(argv.find((a) => !a.startsWith('--')) ?? path.join(REPO, 'desktop', 'dist', 'win', 'Shisa.ico'));
+  makeIco(out, { icon });
   console.log(`✓ ${out}`);
 }

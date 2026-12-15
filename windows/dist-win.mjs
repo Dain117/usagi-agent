@@ -133,9 +133,11 @@ const MEDIA_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|icns|psd|webm|mp4|mov|m4v)$/
 const media = fs.readdirSync(ASSETS, { recursive: true }).map(String).filter((f) => MEDIA_RE.test(f));
 if (media.length) throw new Error(`레포 assets/ 에 그림·영상이 있어요(0.4.0 부터 배포하지 않아요):\n${media.join('\n')}`);
 
-// 3) 아이콘(.ico): 기본 그림(desktop/src/default-face.js)으로
-step('아이콘 만들기');
-const ICO = makeIco(path.join(STAGE, 'icon', `${EXE_NAME}.ico`));
+// 3) 아이콘(.ico): 기본 그림(desktop/src/default-face.js)으로. SHISA_ICON=<내 그림.png>(또는 --icon=)이면 그 그림으로
+//    (exe·Setup.exe·작업 표시줄 고정·시작 메뉴·바로 가기 아이콘이 모두 이 ico. 그림은 레포에 넣지 않는다)
+const ICON_PNG = argOf('icon') || process.env.SHISA_ICON || undefined;
+step(ICON_PNG ? `아이콘 만들기 (SHISA_ICON: ${path.resolve(ICON_PNG)})` : '아이콘 만들기');
+const ICO = makeIco(path.join(STAGE, 'icon', `${EXE_NAME}.ico`), { icon: ICON_PNG });
 
 // 4) 앱 폴더. 앱 코드(asar)에는 실행에 필요한 것만 넣는다(허용 목록, dist.mjs 와 같다) — 트레이는 assets/character.png 를 쓴다
 step('앱 폴더 만들기');
@@ -161,7 +163,7 @@ const paths = await packager({
     const q = p.replace(/\\/g, '/');
     return q !== '' && !KEEP.some((re) => re.test(q));
   },
-  extraResource: [AGENT, ASSETS],
+  extraResource: [AGENT, ASSETS, ICO], // ICO → resources/Shisa.ico: 앱이 기본 창 아이콘으로 쓴다(main.js defaultIcon, exe 와 같은 그림)
   win32metadata: {
     CompanyName: AUTHORS,
     FileDescription: APP_NAME, // Squirrel 바로 가기 이름도 여기서 온다
@@ -174,7 +176,7 @@ const paths = await packager({
 const APP = paths[0];
 // 데몬 런타임 의존성(agent/package.json dependencies — 메일 imapflow 등)과 데몬이 읽는 캐릭터 파일(clips.json·lines.json)도 들었나
 const AGENT_DEPS = Object.keys(JSON.parse(fs.readFileSync(path.join(REPO, 'agent', 'package.json'), 'utf8')).dependencies ?? {});
-for (const need of [`${EXE_NAME}.exe`, 'resources/app.asar', 'resources/agent/src/main.ts',
+for (const need of [`${EXE_NAME}.exe`, 'resources/app.asar', `resources/${EXE_NAME}.ico`, 'resources/agent/src/main.ts',
   'resources/assets/characters/clips.json', 'resources/assets/characters/lines.json',
   `resources/agent/node_modules/@anthropic-ai/${SDK_BIN}`, ...AGENT_DEPS.map((d) => `resources/agent/node_modules/${d}/package.json`)]) {
   if (!fs.existsSync(path.join(APP, need))) throw new Error(`앱 폴더에 ${need} 가 없어요 (${APP})`);

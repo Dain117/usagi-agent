@@ -205,5 +205,8 @@ test('아이콘 만드는 스크립트(맥 icns · 윈도우 ico)도 같은 기�
   const win = readFileSync(new URL('../../windows/make-ico.mjs', import.meta.url), 'utf8');
   assert.match(mac, /defaultIconRGBA\(S, ICON_STYLE\.mac\)/);
   assert.match(win, /defaultIconRGBA\(S, ICON_STYLE\.win\)/);
-  for (const src of [mac, win]) assert.doesNotMatch(src, /eyes_open|character\.png|decodePNG/);
+  for (const src of [mac, win]) assert.doesNotMatch(src, /eyes_open|character\.png/);
+  assert.doesNotMatch(mac, /decodePNG/);
+  // 윈도우 ico 는 빌드하는 사람이 준 PNG(SHISA_ICON)만 읽는다(make-ico.test.js)
+  assert.match(win, /const master = icon \? loadIconPNG\(path\.resolve\(icon\)\) : renderMaster\(\);/);
 });
