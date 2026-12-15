@@ -496,6 +496,7 @@ const stopMail = mailSync.schedule(); // 연결돼 있으면 바로 한 번, 그
 const workTasks = new WorkTasks(store, {
   config: () => cfg.workTasks ?? workTasksOf(undefined),
   onNew: (tasks) => reactions.newWorkTasks(tasks),
+  onNotifications: (list) => reactions.newWorkNotifications(list),
   onTodos: () => bus.dashboardChanged(),
 });
 const workTasksTick = safe("work-tasks", async () => {

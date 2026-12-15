@@ -267,6 +267,24 @@ export class Reactions {
     });
   }
 
+  // ---- 3d. 업무관리시스템 새 알림(my_notifications, work-tasks.ts): 새 메일 말풍선과 같은 방식. 1개면 「새 알림: 글…」, 여러 개면 「새 알림 N개: 첫 글…」 ----
+  // 처음 확인 때 이미 있던 알림·읽은 알림은 WorkTasks 가 뺀다. 할 일은 만들지 않는다(윈도우 알림 없음)
+  newWorkNotifications(items: { id: string; text: string; link?: string }[]): string | undefined {
+    if (!items.length) return undefined;
+    const id = `work-notif:${items[0].id}`;
+    const cell = (s: string) => s.replace(/\s+/g, " ").replace(/\|/g, "/").trim();
+    const text = items.length === 1
+      ? voice(t("say.work_notif_one", { text: clip(cell(items[0].text), 60) }), id, { mood: "excited" })
+      : voice(t("say.work_notif", { n: items.length, text: clip(cell(items[0].text), 30) }), id, { mood: "excited" });
+    const shown = items.slice(0, 6);
+    const detail = shown.map((n) => `- ${cell(clip(n.text, 60))}`).join("\n")
+      + (items.length > shown.length ? t("say.list_more", { n: items.length - shown.length }) : "");
+    return this.bus.bubble({
+      id, text, kind: "info", ttlMs: 30e3, detail, open: { section: "overview" },
+      ...(items.length === 1 && items[0].link ? { link: items[0].link } : {}),
+    });
+  }
+
   // ---- 4. 하루 진행률(KST): 오늘 본 할 일(열려 있던 것 + 오늘 생긴 것) 중 끝낸 비율 ----
   // 백로그(P4 — 기한 없고 안 중요)는 하루 진행률에서 뺀다
   todoProgress(openAll: TodoLike[], doneAll: TodoLike[]): "half" | "all" | null {

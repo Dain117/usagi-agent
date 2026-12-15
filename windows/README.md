@@ -133,6 +133,8 @@ npm run dist:win -- --arch=x64
 Remove-Item Env:SHISA_ICON   # 다음 빌드부터 기본 그림으로
 ```
 
+바로 가기·작업 관리자·「앱」 목록에 보이는 이름(기본 `시사`)을 바꾸려면 빌드할 때 `$env:SHISA_NAME="<이름>"`을 넣습니다(설치 폴더와 exe 이름 `Shisa`는 그대로라 같은 자리에 깔립니다).
+
 작업 표시줄에 고정한 아이콘이 안 바뀌면(윈도우가 아이콘을 캐시합니다) 고정을 풀고 다시 고정해 주세요.
 
 자세한 내용과 GitHub Releases에 올리는 법은 [release.md](release.md)에 있습니다.
