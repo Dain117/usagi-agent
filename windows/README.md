@@ -125,7 +125,7 @@ npm run dist:win -- --arch=x64        # 또는 레포 맨 위에서: node window
 npm run dist:win -- --arch=x64 --no-installer   # Setup.exe 없이 앱 폴더와 zip만
 ```
 
-exe·Setup.exe·작업 표시줄 고정·시작 메뉴·바로 가기 아이콘(`Shisa.ico`)을 내 PNG로 바꾸려면 빌드할 때 `SHISA_ICON`에 그림 경로를 넣습니다. 그림은 배경 없이 꽉 차게 들어가고, 정사각형이 아니면 가운데에 두고 투명 여백을 붙입니다(8bit RGB·RGBA PNG). 그림 파일은 레포에 넣지 마세요(저작권).
+exe·Setup.exe·작업 표시줄 고정·시작 메뉴·바로 가기 아이콘(`Shisa.ico`)을 내 PNG로 바꾸려면(앱 아이콘을 캐릭터 그림으로 바꾸지 않았으면 켜진 창의 작업 표시줄 단추·알림 영역 아이콘도 이 그림) 빌드할 때 `SHISA_ICON`에 그림 경로를 넣습니다. 그림은 배경 없이 꽉 차게 들어가고, 정사각형이 아니면 가운데에 두고 투명 여백을 붙입니다(8bit RGB·RGBA PNG). 그림 파일은 레포에 넣지 마세요(저작권).
 
 ```powershell
 $env:SHISA_ICON="C:\Users\me\Pictures\icon.png"

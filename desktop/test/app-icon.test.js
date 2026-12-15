@@ -194,8 +194,11 @@ test('main: 켤 때·캐릭터를 바꿀 때·설정을 바꿀 때 아이콘을 
   // 끔·그림 없음은 기본 그림 아이콘(그림 파일 없이 그린다)
   assert.match(m, /const img = still \? iconFromStill\(still, style, size\) : defaultIcon\(style, size\);/);
   assert.match(m, /defaultIconRGBA\(size, style\)/);
-  // 윈도우 트레이: 그림이 없으면 기본 그림(assets/character.png)
-  assert.match(m, /characterStill\(pick\)\?\.img\) \|\| nativeImage\.createFromPath\(path\.join\(__dirname, 'assets', 'character\.png'\)\)/);
+  // 윈도우 창 기본 그림: 배포본은 exe 와 같은 resources/Shisa.ico 먼저(SHISA_ICON 그림), 없으면 그린 기본 그림
+  assert.match(m, /function defaultIcon\(style, size\) \{[\s\S]*?app\.isPackaged[\s\S]*?nativeImage\.createFromPath\(path\.join\(process\.resourcesPath, 'Shisa\.ico'\)\)/);
+  // 윈도우 트레이: 그림이 없으면 배포본은 resources/Shisa.ico, 그것도 없으면 기본 그림(assets/character.png)
+  assert.match(m, /function trayImage\(\) \{[\s\S]*?let src = pick && characterStill\(pick\)\?\.img;\s*if \(!src && app\.isPackaged\) \{\s*const ico = nativeImage\.createFromPath\(path\.join\(process\.resourcesPath, 'Shisa\.ico'\)\);/);
+  assert.match(m, /src \|\|= nativeImage\.createFromPath\(path\.join\(__dirname, 'assets', 'character\.png'\)\);/);
   // cy-asset 과 같은 자리에서 그림을 찾는다(사용자 캐릭터는 데몬 목록에 있는 파일만)
   assert.match(m, /const file = assetFile\(a\);\s*if \(!file\) return new Response\('not found', \{ status: 404 \}\);/);
 });

@@ -134,7 +134,8 @@ const media = fs.readdirSync(ASSETS, { recursive: true }).map(String).filter((f)
 if (media.length) throw new Error(`레포 assets/ 에 그림·영상이 있어요(0.4.0 부터 배포하지 않아요):\n${media.join('\n')}`);
 
 // 3) 아이콘(.ico): 기본 그림(desktop/src/default-face.js)으로. SHISA_ICON=<내 그림.png>(또는 --icon=)이면 그 그림으로
-//    (exe·Setup.exe·작업 표시줄 고정·시작 메뉴·바로 가기 아이콘이 모두 이 ico. 그림은 레포에 넣지 않는다)
+//    (exe·Setup.exe·작업 표시줄 고정·시작 메뉴·바로 가기 아이콘이 모두 이 ico. 캐릭터 그림이 없으면 켜진 창의 작업 표시줄 단추·트레이도
+//     resources/Shisa.ico 로 이 그림. 그림은 레포에 넣지 않는다)
 const ICON_PNG = argOf('icon') || process.env.SHISA_ICON || undefined;
 step(ICON_PNG ? `아이콘 만들기 (SHISA_ICON: ${path.resolve(ICON_PNG)})` : '아이콘 만들기');
 const ICO = makeIco(path.join(STAGE, 'icon', `${EXE_NAME}.ico`), { icon: ICON_PNG });
