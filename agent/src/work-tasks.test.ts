@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "./store.ts";
 import { TodoRules } from "./todo-rules.ts";
-import { McpHttpClient, WorkTasks, httpServerOf, parseNotifications, parseTasks, rpcMessage, workTasksOf, type Fetch, type WorkNotification, type WorkTask } from "./work-tasks.ts";
+import { McpHttpClient, WorkTasks, httpServerOf, isDoneStatus, parseNotifications, parseTasks, rpcMessage, workTasksOf, type Fetch, type WorkNotification, type WorkTask } from "./work-tasks.ts";
 import { Reactions } from "./reactions.ts";
 import { setLanguage } from "./lang.ts";
 
@@ -44,11 +44,12 @@ function setup(o: { tasks: () => unknown; notifs?: () => unknown; tools?: string
   const srv = fakeServer(o);
   const got: WorkTask[][] = [];
   const notes: WorkNotification[][] = [];
+  const todos: number[] = [];
   const w = new WorkTasks(store, {
     config: () => workTasksOf({ ...(o.tool ? { tool: o.tool } : {}), ...(o.enabled !== undefined ? { enabled: o.enabled } : {}), ...(o.notifications !== undefined ? { notifications: o.notifications } : {}) }),
-    server: () => ("server" in o ? o.server : SERVER), fetch: srv.f, onNew: (xs) => got.push(xs), onNotifications: (xs) => notes.push(xs),
+    server: () => ("server" in o ? o.server : SERVER), fetch: srv.f, onNew: (xs) => got.push(xs), onNotifications: (xs) => notes.push(xs), onTodos: (n) => todos.push(n),
   });
-  return { store, w, got, notes, calls: srv.calls };
+  return { store, w, got, notes, todos, calls: srv.calls };
 }
 
 test("결과 파싱: JSON(목록·감싼 객체·structuredContent)과 줄 텍스트", () => {
@@ -242,4 +243,54 @@ test("새 업무 말풍선: 「새 업무 N개: WEB-12 제목」 + 목록, 1개�
   assert.match(bubbles.at(-1).text, /새 업무 2개: WEB-12 A/);
   assert.equal(bubbles.at(-1).detail, "- WEB-12 · A\n- WEB-13 · B");
   assert.equal(bubbles.at(-1).link, undefined);
+});
+
+test("isDoneStatus: 완료·해결·종료·취소·done 류는 끝남 · 검토·진행 중·대기·할 일은 아님 · 체크박스·done 필드는 완료", () => {
+  for (const x of ["완료", "해결됨", "종료", "닫힘", "취소", "반려", "Done", "CLOSED", "resolved", "Completed", "complete", "canceled", "cancelled", "완 료"]) assert.equal(isDoneStatus(x), true, x);
+  for (const x of ["검토", "진행 중", "진행중", "대기", "할 일", "미완료", "", undefined]) assert.equal(isDoneStatus(x), false, String(x));
+  assert.deepEqual(parseTasks(text("- [x] WEB-3 끝난 일\n- [ ] WEB-4 남은 일\n- WEB-5 다 함 ✅")).map((t) => [t.key, t.title, t.status]),
+    [["WEB-3", "끝난 일", "완료"], ["WEB-4", "남은 일", undefined], ["WEB-5", "다 함", "완료"]]);
+  assert.deepEqual(parseTasks(text(JSON.stringify([{ key: "WEB-6", title: "a", done: true }, { key: "WEB-7", title: "b", isDone: false }, { key: "WEB-8", title: "c", status: "검토", completed: true }]))).map((t) => t.status),
+    ["완료", undefined, "검토"]);
+});
+
+test("끝난 상태의 새 업무는 할 일·말풍선 없이 본 걸로만 · 열린 work:KEY 할 일은 업무가 끝나면 자동 완료 · 검토는 그대로", async () => {
+  let list: unknown[] = [];
+  const s = setup({ tasks: () => text(JSON.stringify(list)) });
+  await s.w.run();
+  list = [{ key: "WEB-20", title: "이미 해결", status: "해결" }, { key: "WEB-21", title: "새 일", status: "할 일" }, { key: "WEB-22", title: "검토 중", status: "검토" }];
+  const r = await s.w.run();
+  assert.equal(r.added, 2);
+  assert.deepEqual(s.got.map((xs) => xs.map((t) => t.key)), [["WEB-21", "WEB-22"]]);
+  assert.equal(s.store.getTodo("work:WEB-20"), undefined);
+  assert.equal(r.closed, 0);
+
+  list = [{ key: "WEB-20", title: "이미 해결", status: "해결" }, { key: "WEB-21", title: "새 일", status: "완료" }, { key: "WEB-22", title: "검토 중", status: "검토" }];
+  s.todos.length = 0;
+  const r2 = await s.w.run();
+  assert.equal(r2.closed, 1);
+  assert.deepEqual(s.todos, [1], "패널 갱신");
+  const done = s.store.getTodo("work:WEB-21")!;
+  assert.equal(done.status, "done");
+  assert.equal(done.doneBy, "auto");
+  assert.equal(s.store.getTodo("work:WEB-22")!.status, "open");
+  assert.equal(s.got.length, 1, "끝난 업무는 말풍선 없음");
+  assert.equal((await s.w.run()).closed, 0, "이미 끝낸 건 다시 안 센다");
+});
+
+test("업무가 끝나도 휴지통에 든 할 일·사용자가 다시 연 할 일은 건드리지 않는다", async () => {
+  let list: unknown[] = [];
+  const s = setup({ tasks: () => text(JSON.stringify(list)) });
+  await s.w.run();
+  list = [{ key: "WEB-30", title: "a" }, { key: "WEB-31", title: "b" }];
+  await s.w.run();
+  s.store.trashTodo("work:WEB-30");
+  s.store.editTodo("work:WEB-31", { status: "done" });
+  s.store.editTodo("work:WEB-31", { status: "open" });
+  list = [{ key: "WEB-30", title: "a", status: "완료" }, { key: "WEB-31", title: "b", status: "완료" }];
+  const r = await s.w.run();
+  assert.equal(r.closed, 0);
+  assert.ok(s.store.trashedTodo("work:WEB-30"));
+  assert.equal(s.store.getTodo("work:WEB-31")!.status, "open");
+  assert.deepEqual(s.calls.filter((c) => c.method === "tools/call").map((c) => c.tool).filter((t) => t !== "my_tasks"), [], "쓰기 도구 없음");
 });

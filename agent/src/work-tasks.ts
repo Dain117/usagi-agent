@@ -30,6 +30,12 @@ export function workTasksOf(v: unknown): WorkTasksConfig {
 }
 
 export type WorkTask = { key: string; title: string; status?: string; link?: string };
+
+// 끝난 업무 상태인가(공백 빼고 소문자로). 검토·진행 중·대기·할 일은 아직 안 끝남. '미완료'·'미해결'은 안 끝남
+const DONE_RE = /(?<!미)(?:완료|해결)|종료|닫힘|취소|반려|done|closed|resolved|complete(?:d)?|cancell?ed/;
+export function isDoneStatus(status?: string): boolean {
+  return !!status && DONE_RE.test(status.replace(/\s+/g, "").toLowerCase());
+}
 export type McpServer = { url: string; headers: Record<string, string> };
 
 // ~/.claude.json 의 HTTP 서버(url·headers). stdio·sse 나 없으면 undefined
@@ -48,6 +54,7 @@ const pick = (o: Record<string, unknown>, ks: string[]) => {
   for (const k of ks) { const v = o[k]; if ((typeof v === "string" && v.trim()) || typeof v === "number") return String(v).trim(); }
   return undefined;
 };
+const truthy = (v: unknown) => v === true || v === 1 || v === "true" || v === "Y" || v === "y";
 const nested = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? pick(v as Record<string, unknown>, ["name", "label", "title"]) : undefined);
 
 function taskOfObject(o: Record<string, unknown>): WorkTask | undefined {
@@ -57,7 +64,8 @@ function taskOfObject(o: Record<string, unknown>): WorkTask | undefined {
   const title = pick(o, ["title", "name", "summary", "subject"]) ?? "";
   const status = pick(o, ["status", "state", "status_name", "statusName"]) ?? nested(o.status) ?? nested(o.state);
   const link = pick(o, ["url", "link", "web_url", "webUrl", "html_url"]);
-  return { key, title, ...(status ? { status } : {}), ...(link && /^https?:\/\//i.test(link) ? { link } : {}) };
+  const done = ["done", "completed", "is_done", "isDone", "checked"].some((k) => truthy(o[k]));
+  return { key, title, ...(status ? { status } : done ? { status: "완료" } : {}), ...(link && /^https?:\/\//i.test(link) ? { link } : {}) };
 }
 
 function tasksOfJson(v: unknown, depth = 0): WorkTask[] {
@@ -79,6 +87,8 @@ function tasksOfText(text: string): WorkTask[] {
     let status: string | undefined;
     const st = /[(（]\s*(?:상태\s*[:：]\s*)?([^()（）]{1,20})\s*[)）]\s*$/.exec(rest.trim()) ?? /(?:상태|status)\s*[:：]\s*([^|·,]+)/i.exec(rest);
     if (st) { status = st[1].trim(); rest = rest.replace(st[0], ""); }
+    if (!status && /\[[xX]\]|✅|☑/.test(line)) status = "완료"; // 체크박스 꼴
+    rest = rest.replace(/\[[xX ]\]|✅|☑/g, "");
     const title = rest.replace(/^[\s\]\)】:：.\-–—|·]+/, "").replace(/[\s|·\-–—:：]+$/, "").replace(/\s+/g, " ").trim();
     out.push({ key: m[1], title, ...(status ? { status } : {}), ...(link ? { link } : {}) });
   }
@@ -106,7 +116,6 @@ export function parseTasks(result: unknown): WorkTask[] {
 export type WorkNotification = { id: string; text: string; link?: string; at?: string; read?: boolean };
 const hashKey = (s: string) => `h:${createHash("sha1").update(s).digest("hex").slice(0, 16)}`;
 const NOTIF_LISTS = ["notifications", "items", "data", "results", "list"];
-const truthy = (v: unknown) => v === true || v === 1 || v === "true" || v === "Y" || v === "y";
 
 function notifOfObject(o: Record<string, unknown>): WorkNotification | undefined {
   const text = pick(o, ["message", "title", "content", "body", "text"])?.replace(/\s+/g, " ");
@@ -238,14 +247,14 @@ export class McpHttpClient {
 }
 
 // ---- 확인 ----
-export type WorkTasksState = { phase: "off" | "ok" | "failed"; at?: string; count?: number; added?: number; reason?: string; notifCount?: number; notifNew?: number; notifReason?: string };
+export type WorkTasksState = { phase: "off" | "ok" | "failed"; at?: string; count?: number; added?: number; closed?: number; reason?: string; notifCount?: number; notifNew?: number; notifReason?: string };
 export type WorkTasksDeps = {
   config: () => WorkTasksConfig;
   server?: (name: string) => McpServer | undefined;
   fetch?: Fetch;
   now?: () => Date;
   onNew?: (tasks: WorkTask[]) => void; // 새 배정 업무(말풍선)
-  onTodos?: (n: number) => void; // 할 일을 새로 넣었다(패널 갱신)
+  onTodos?: (n: number) => void; // 할 일을 새로 넣었거나 끝냈다(패널 갱신)
   onNotifications?: (n: WorkNotification[]) => void; // 새 알림(말풍선, 할 일은 안 만든다)
 };
 const SCHEMA = "CREATE TABLE IF NOT EXISTS work_tasks_state (k TEXT PRIMARY KEY, v TEXT NOT NULL)";
@@ -254,9 +263,9 @@ const cleanReason = (s: string) => s.replace(/https?:\/\/\S+/g, "<url>").replace
 
 export class WorkTasks {
   private last: WorkTasksState = { phase: "off" };
-  private store: Pick<Store, "db" | "upsertTodo" | "setAppliedRule">;
+  private store: Pick<Store, "db" | "upsertTodo" | "setAppliedRule" | "setTodoStatus">;
   private deps: WorkTasksDeps;
-  constructor(store: Pick<Store, "db" | "upsertTodo" | "setAppliedRule">, deps: WorkTasksDeps) {
+  constructor(store: Pick<Store, "db" | "upsertTodo" | "setAppliedRule" | "setTodoStatus">, deps: WorkTasksDeps) {
     this.store = store;
     this.deps = deps;
   }
@@ -314,14 +323,16 @@ export class WorkTasks {
     }
     const prev = this.read<{ server: string; keys: string[] }>("seen");
     const known = prev && prev.server === cfg.server && Array.isArray(prev.keys) ? new Set(prev.keys) : null;
-    const fresh = known ? tasks.filter((t) => !known.has(t.key)) : []; // 처음(또는 서버가 바뀜)이면 본 걸로만
+    const fresh = known ? tasks.filter((t) => !known.has(t.key) && !isDoneStatus(t.status)) : []; // 처음(또는 서버가 바뀜)이면 본 걸로만 · 끝난 업무는 본 걸로만
     this.write("seen", { server: cfg.server, keys: [...new Set([...tasks.map((t) => t.key), ...(known ?? [])])].slice(0, SEEN_MAX) });
     const added = this.addTodos(fresh);
     if (added) try { this.deps.onTodos?.(added); } catch { /* 갱신만 못 한다 */ }
     if (fresh.length) try { this.deps.onNew?.(fresh); } catch { /* 말풍선만 못 띄운다 */ }
+    const closed = this.closeDone(tasks);
+    if (closed) try { this.deps.onTodos?.(closed); } catch { /* 갱신만 못 한다 */ }
     const notifNew = notifs ? this.newNotifs(cfg.server, notifs) : undefined;
     return this.set({
-      phase: "ok", count: tasks.length, added,
+      phase: "ok", count: tasks.length, added, closed,
       ...(notifs ? { notifCount: notifs.length, notifNew } : {}), ...(notifReason ? { notifReason } : {}),
     });
   }
@@ -334,6 +345,18 @@ export class WorkTasks {
     this.write("seenNotif", { server, keys: [...new Set([...list.map((n) => n.id), ...(known ?? [])])].slice(0, SEEN_MAX) });
     if (fresh.length) try { this.deps.onNotifications?.(fresh); } catch { /* 말풍선만 못 띄운다 */ }
     return fresh.length;
+  }
+
+  // 끝난 업무의 열린 할 일(work:<번호>) → 완료(자동). 휴지통에 든 것·사용자가 상태를 정한 것은 건드리지 않는다
+  private closeDone(tasks: WorkTask[]): number {
+    let n = 0;
+    for (const t of tasks) {
+      if (!isDoneStatus(t.status)) continue;
+      const ref = `work:${t.key}`;
+      const rows = this.store.db.prepare("SELECT id FROM todos WHERE (id = ? OR source_ref = ?) AND status = 'open' AND trashed_at IS NULL").all(ref, ref) as { id: string }[];
+      for (const r of rows) if (this.store.setTodoStatus(r.id, "done", { by: "auto" })) n++;
+    }
+    return n;
   }
 
   // 새 업무 → 할 일(브리핑 자동 할 일과 같은 길: 할 일 규칙 → upsertTodo). 같은 source_ref 가 있으면 건너뛴다
